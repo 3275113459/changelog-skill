@@ -8,6 +8,7 @@ Usage:  git context [--depth N] [--files] [--log N] [--output file] [--dir <path
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -121,6 +122,49 @@ def fmt_timestamp(ts):
     except:
         return ts[:19]
 
+def build_json_output(target, args):
+    """Build JSON output structure matching the text output."""
+    repo_name = os.path.basename(target)
+    result = {
+        "tool": "git-context",
+        "repo": repo_name,
+        "path": target,
+        "generated": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+    }
+
+    branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], target)
+    remote = run(["git", "remote", "get-url", "origin"], target)
+    result["git"] = {"branch": branch, "remote": remote}
+
+    has_unstaged = run(["git", "diff", "--stat"], target)
+    has_staged = run(["git", "diff", "--cached", "--stat"], target)
+    if has_unstaged:
+        result["git"]["unstaged_changes"] = has_unstaged.split(chr(10))[-1]
+    if has_staged:
+        result["git"]["staged_changes"] = has_staged.split(chr(10))[-1]
+    result["git"]["clean"] = not has_unstaged and not has_staged
+
+    if args.log > 0:
+        log = run(["git", "log", f"--max-count={args.log}", "--oneline", "--graph",
+                    "--pretty=format:%h %d %s (%an, %ar)"], target)
+        if log:
+            result["git"]["recent_commits"] = log
+
+    branches = run(["git", "branch", "-a"], target)
+    if branches:
+        result["git"]["branches"] = branches
+
+    tree_out = tree(target, ignored=DEFAULT_IGNORE, depth=args.depth)
+    result["project_structure"] = tree_out
+
+    if args.files:
+        contents = file_contents(target)
+        if contents:
+            result["file_contents"] = contents
+
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description='Generate AI-friendly context for a git repo')
     p.add_argument('--depth', type=int, default=4, help='Directory tree depth (default: 4)')
@@ -128,12 +172,24 @@ def main():
     p.add_argument('--log', type=int, default=20, help='Number of recent commits (default: 20, 0=skip)')
     p.add_argument('--output', '-o', help='Write to file instead of stdout')
     p.add_argument('--dir', default=os.getcwd(), help='Target directory (default: cwd)')
+    p.add_argument('--json', action='store_true', help='Output in JSON format (Bounty: $2 crypto)')
     args = p.parse_args()
 
     target = os.path.abspath(args.dir)
     if not os.path.isdir(os.path.join(target, '.git')):
         print(f"❌ Not a git repo: {target}", file=sys.stderr)
         sys.exit(1)
+
+    # JSON output mode
+    if args.json:
+        data = build_json_output(target, args)
+        output = json.dumps(data, indent=2, ensure_ascii=False)
+        if args.output:
+            Path(args.output).write_text(output)
+            print(f"✅ JSON written to {args.output}")
+        else:
+            print(output)
+        return
 
     repo_name = os.path.basename(target)
     sections = []
